@@ -1,5 +1,5 @@
 """Make one Hinglish 'what if' Short: script, fact check, dramatic voice, AI pictures, captions."""
-import base64, json, os, random, subprocess, sys, time, urllib.error, urllib.request
+import base64, json, os, random, re, subprocess, sys, time, urllib.error, urllib.request
 from PIL import Image, ImageDraw, ImageFont
 
 def secret(name):
@@ -10,12 +10,13 @@ TOPICS = ["the Moon disappeared", "the Earth stopped spinning", "there were no t
           "the oceans dried up", "gravity doubled", "the Sun vanished for one day",
           "Earth had rings like Saturn", "humans could breathe underwater", "it rained nonstop for a year",
           "all insects vanished", "Earth had two Suns", "electricity disappeared worldwide"]
-FORMAT = """Return only JSON: {"title": "...", "scenes": [{"voice": "...", "caption": "...", "image": "..."}]}
+FORMAT = """Return only JSON: {"title": "...", "scenes": [{"voice": "...", "caption": "...", "images": ["...", "..."]}]}
 5 scenes, 70 to 80 spoken words in total. Scene 1 is a short shocking hook.
 voice: casual Hinglish for a Hindi text-to-speech voice, ALL in Devanagari (English words too).
 caption: the same sentence in Roman Hinglish.
-image: English description of one picture that shows exactly what this sentence says,
-one clear subject in the centre, no text in the picture."""
+images: two different English picture descriptions that show exactly what this sentence says,
+each with one clear subject in the centre. If something has disappeared, never mention or show it.
+No text, letters, signatures or watermarks."""
 STYLE = ", dark cinematic digital illustration, dramatic lighting, rich detail, centred subject, no text"
 
 def ask(prompt):
@@ -30,7 +31,7 @@ def ask(prompt):
                 with urllib.request.urlopen(req, timeout=120) as r:
                     parts = json.load(r)["candidates"][0]["content"]["parts"]
                 data = json.loads("".join(p.get("text", "") for p in parts))
-                if all(s["voice"] and s["caption"] and s["image"] for s in data["scenes"]):
+                if all(s["voice"] and s["caption"] and s["images"] for s in data["scenes"]):
                     return data
             except urllib.error.HTTPError as e:
                 print(f"{model}: error {e.code}")
@@ -106,43 +107,74 @@ def caption(text, path):
 def run(*cmd):
     subprocess.run(cmd, check=True)
 
+HOOK_SPEED = 1.25
+
+def seconds(path):
+    return float(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                                          "-of", "csv=p=0", path], text=True))
+
+def fast_hook(share):
+    """Speed up only the first line: cut at the pause nearest to where it should end."""
+    total = seconds("voice.wav")
+    log = subprocess.run(["ffmpeg", "-i", "voice.wav", "-af", "silencedetect=noise=-35dB:d=0.15",
+                          "-f", "null", "-"], capture_output=True, text=True).stderr
+    starts = [float(x) for x in re.findall(r"silence_start: ([\d.]+)", log)]
+    ends = [float(x) for x in re.findall(r"silence_end: ([\d.]+)", log)]
+    expected = total * share
+    pauses = [(a + b) / 2 for a, b in zip(starts, ends) if a > 0.5]
+    cut = min(pauses, key=lambda p: abs(p - expected), default=expected)
+    if abs(cut - expected) > 2:
+        cut = expected
+    run("ffmpeg", "-y", "-loglevel", "error", "-i", "voice.wav", "-filter_complex",
+        f"[0:a]atrim=0:{cut:.3f},atempo={HOOK_SPEED}[a];"
+        f"[0:a]atrim={cut:.3f},asetpts=PTS-STARTPTS[b];[a][b]concat=n=2:v=0:a=1[o]",
+        "-map", "[o]", "fast.wav")
+    return cut / HOOK_SPEED
+
 def main():
     topic = random.choice(TOPICS)
     draft = ask(f"Write a YouTube Short: What if {topic}? {FORMAT}")
     final = ask("Fact check this script. Fix exaggerated or wrong science, soften uncertain claims, "
-                "keep it dramatic.\n" + json.dumps(draft, ensure_ascii=False) + "\n" + FORMAT)
+                "keep it dramatic. Check every number.\n" + json.dumps(draft, ensure_ascii=False) + "\n" + FORMAT)
     print(json.dumps(final, ensure_ascii=False, indent=2))
     scenes = final["scenes"]
     speak(" <short pause> ".join(s["voice"] for s in scenes), "voice.wav")
-    total = float(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration",
-                                           "-of", "csv=p=0", "voice.wav"], text=True))
-    letters = sum(len(s["voice"]) for s in scenes)
-    names = []
+    letters = sum(len(x["voice"]) for x in scenes)
+    hook = fast_hook(len(scenes[0]["voice"]) / letters)
+    rest = seconds("fast.wav") - hook
+    other = letters - len(scenes[0]["voice"])
+    names, done, clock = [], 0, 0.0
     for i, scene in enumerate(scenes):
-        frames = max(30, round(total * len(scene["voice"]) / letters * 30))
-        length = frames / 30
-        picture(scene["image"], f"{i}.jpg")
+        clock += hook if i == 0 else rest * len(scene["voice"]) / other
+        total_frames = max(30, round(clock * 30) - done)
+        done += total_frames
         words = scene["caption"].split()
         chunks = [" ".join(words[n:n + 4]) for n in range(0, len(words), 4)]
-        inputs = ["-i", f"{i}.jpg"]
-        zoom = f"1+0.15*on/{frames}" if i % 2 == 0 else f"1.15-0.15*on/{frames}"
-        graph = (f"[0:v]scale=2560:2560,crop=1440:2560,zoompan=z='{zoom}':d={frames}:"
-                 "x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=720x1280:fps=30,setsar=1[v0]")
-        for n, chunk in enumerate(chunks):
-            caption(chunk, f"{i}_{n}.png")
-            inputs += ["-i", f"{i}_{n}.png"]
-            start, end = length * n / len(chunks), length * (n + 1) / len(chunks)
-            graph += f";[v{n}][{n + 1}:v]overlay=enable='between(t,{start:.2f},{end:.2f})'[v{n + 1}]"
-        run("ffmpeg", "-y", "-loglevel", "error", *inputs, "-filter_complex", graph,
-            "-map", f"[v{len(chunks)}]", "-frames:v", str(frames),
-            "-c:v", "libx264", "-pix_fmt", "yuv420p", f"{i}.mp4")
-        names.append(f"file '{i}.mp4'")
+        pictures = scene["images"][:2]
+        half = total_frames // len(pictures)
+        for k, prompt in enumerate(pictures):
+            name = f"{i}_{k}"
+            frames = half if k < len(pictures) - 1 else total_frames - half * k
+            picture(prompt, f"{name}.jpg")
+            inputs = ["-i", f"{name}.jpg"]
+            zoom = f"1+0.15*on/{frames}" if (i + k) % 2 == 0 else f"1.15-0.15*on/{frames}"
+            graph = (f"[0:v]scale=2560:2560,crop=1440:2560,zoompan=z='{zoom}':d={frames}:"
+                     "x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=720x1280:fps=30,setsar=1[v0]")
+            for n, chunk in enumerate(chunks):
+                caption(chunk, f"{name}_{n}.png")
+                inputs += ["-i", f"{name}_{n}.png"]
+                start = total_frames / 30 * n / len(chunks) - half * k / 30
+                end = total_frames / 30 * (n + 1) / len(chunks) - half * k / 30
+                graph += f";[v{n}][{n + 1}:v]overlay=enable='between(t,{start:.2f},{end:.2f})'[v{n + 1}]"
+            run("ffmpeg", "-y", "-loglevel", "error", *inputs, "-filter_complex", graph,
+                "-map", f"[v{len(chunks)}]", "-frames:v", str(frames),
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", f"{name}.mp4")
+            names.append(f"file '{name}.mp4'")
     with open("list.txt", "w") as f:
         f.write("\n".join(names))
     run("ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", "list.txt",
-        "-i", "voice.wav", "-c:v", "copy", "-c:a", "aac", "-ar", "44100", "-shortest", "short.mp4")
+        "-i", "fast.wav", "-c:v", "copy", "-c:a", "aac", "-ar", "44100", "-shortest", "short.mp4")
     print("Done: short.mp4")
 
 if __name__ == "__main__":
     main()
-
