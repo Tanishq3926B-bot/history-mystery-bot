@@ -40,7 +40,8 @@ def clip(query, path):
     for q in [query, "earth space"]:
         url = "https://pixabay.com/api/videos/?" + urllib.parse.urlencode(
             {"key": PIXABAY, "q": q[:100], "per_page": 20, "safesearch": "true"})
-       with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=60) as r:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=60) as r:
             hits = [h for h in json.load(r)["hits"] if h["id"] not in used]
         if hits:
             hit = random.choice(hits[:8])
