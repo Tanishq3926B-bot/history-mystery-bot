@@ -107,7 +107,7 @@ def caption(text, path):
 def run(*cmd):
     subprocess.run(cmd, check=True)
 
-HOOK_SPEED = 1.25
+HOOK_SPEED = 1.20
 
 def seconds(path):
     return float(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration",
