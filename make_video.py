@@ -1,16 +1,22 @@
-"""Make one Hinglish 'what if' Short: script, fact check, voice, stock clips, captions."""
-import json, os, random, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+"""Make one Hinglish 'what if' Short: script, fact check, dramatic voice, AI pictures, captions."""
+import base64, json, os, random, subprocess, sys, time, urllib.error, urllib.request
 from PIL import Image, ImageDraw, ImageFont
 
-GEMINI = os.environ.get("GEMINI_API_KEY") or sys.exit("GEMINI_API_KEY secret is missing.")
-PIXABAY = os.environ.get("PIXABAY_API_KEY") or sys.exit("PIXABAY_API_KEY secret is missing.")
+def secret(name):
+    return os.environ.get(name, "").strip() or sys.exit(f"{name} secret is missing.")
+
+GEMINI, CF_TOKEN, CF_ID = secret("GEMINI_API_KEY"), secret("CF_API_TOKEN"), secret("CF_ACCOUNT_ID")
 TOPICS = ["the Moon disappeared", "the Earth stopped spinning", "there were no trees",
-          "the oceans dried up", "gravity doubled", "the Sun vanished for one day"]
-FORMAT = """Return only JSON: {"title": "...", "scenes": [{"voice": "...", "caption": "...", "search": "..."}]}
-6 scenes, about 100 spoken words in total.
+          "the oceans dried up", "gravity doubled", "the Sun vanished for one day",
+          "Earth had rings like Saturn", "humans could breathe underwater", "it rained nonstop for a year",
+          "all insects vanished", "Earth had two Suns", "electricity disappeared worldwide"]
+FORMAT = """Return only JSON: {"title": "...", "scenes": [{"voice": "...", "caption": "...", "image": "..."}]}
+5 scenes, 70 to 80 spoken words in total. Scene 1 is a short shocking hook.
 voice: casual Hinglish for a Hindi text-to-speech voice, ALL in Devanagari (English words too).
 caption: the same sentence in Roman Hinglish.
-search: 1 to 3 simple English words to find a matching stock video."""
+image: English description of one picture that shows exactly what this sentence says,
+one clear subject in the centre, no text in the picture."""
+STYLE = ", dark cinematic digital illustration, dramatic lighting, rich detail, centred subject, no text"
 
 def ask(prompt):
     body = json.dumps({"contents": [{"parts": [{"text": prompt}]}],
@@ -24,7 +30,7 @@ def ask(prompt):
                 with urllib.request.urlopen(req, timeout=120) as r:
                     parts = json.load(r)["candidates"][0]["content"]["parts"]
                 data = json.loads("".join(p.get("text", "") for p in parts))
-                if all(s["voice"] and s["caption"] and s["search"] for s in data["scenes"]):
+                if all(s["voice"] and s["caption"] and s["image"] for s in data["scenes"]):
                     return data
             except urllib.error.HTTPError as e:
                 print(f"{model}: error {e.code}")
@@ -35,27 +41,57 @@ def ask(prompt):
             time.sleep(20 * (attempt + 1))
     sys.exit("Gemini did not return a usable script.")
 
-used = set()
-def clip(query, path):
-    for q in [query, "earth space"]:
-        url = "https://pixabay.com/api/videos/?" + urllib.parse.urlencode(
-            {"key": PIXABAY, "q": q[:100], "per_page": 20, "safesearch": "true"})
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=60) as r:
-            hits = [h for h in json.load(r)["hits"] if h["id"] not in used]
-        if hits:
-            hit = random.choice(hits[:8])
-            used.add(hit["id"])
-            req = urllib.request.Request(hit["videos"]["medium"]["url"], headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=180) as r, open(path, "wb") as f:
-                f.write(r.read())
+def speak(text, path):
+    body = json.dumps({
+        "contents": [{"role": "user", "parts": [{"text": text, "speechMetadata": {
+            "style": "dramatic suspenseful storyteller, intense opening hook, energetic pace"}}]}],
+        "generationConfig": {"responseModalities": ["AUDIO"],
+                             "speechConfig": {"voiceConfig": {"voice": "Fenrir"}}}}).encode()
+    for model in ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]:
+        for attempt in range(2):
+            req = urllib.request.Request(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                data=body, headers={"Content-Type": "application/json", "x-goog-api-key": GEMINI})
+            try:
+                with urllib.request.urlopen(req, timeout=180) as r:
+                    audio = json.load(r)["candidates"][0]["content"]["parts"][0]["inlineData"]["data"]
+                with open(path, "wb") as f:
+                    f.write(base64.b64decode(audio))
+                print(f"Voice made with {model}")
+                return
+            except urllib.error.HTTPError as e:
+                print(f"{model}: error {e.code} {e.read().decode()[:300]}")
+                if e.code not in (429, 500, 503):
+                    break
+            except Exception as e:
+                print(f"{model}: {e}")
+            time.sleep(30)
+    sys.exit("Voice failed. Error 429 means the free limit is used up for now.")
+
+def picture(prompt, path):
+    url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ID}/ai/run/@cf/black-forest-labs/flux-1-schnell"
+    body = json.dumps({"prompt": (prompt + STYLE)[:2000], "steps": 4}).encode()
+    for attempt in range(3):
+        req = urllib.request.Request(url, data=body, headers={
+            "Authorization": f"Bearer {CF_TOKEN}", "Content-Type": "application/json",
+            "User-Agent": "Mozilla/5.0"})
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r:
+                image = json.load(r)["result"]["image"]
+            with open(path, "wb") as f:
+                f.write(base64.b64decode(image))
             return
-    sys.exit(f"No clip found for: {query}")
+        except urllib.error.HTTPError as e:
+            print(f"Cloudflare error {e.code} {e.read().decode()[:300]}")
+        except Exception as e:
+            print(f"Cloudflare: {e}")
+        time.sleep(15)
+    sys.exit("Picture failed. Check CF_API_TOKEN and CF_ACCOUNT_ID.")
 
 def caption(text, path):
     img = Image.new("RGBA", (720, 1280), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    font = ImageFont.load_default(size=46)
+    font = ImageFont.load_default(size=58)
     lines = [""]
     for word in text.split():
         trial = (lines[-1] + " " + word).strip()
@@ -63,8 +99,8 @@ def caption(text, path):
             lines[-1] = trial
         else:
             lines.append(word)
-    d.multiline_text((360, 930), "\n".join(lines), font=font, fill="white", anchor="mm",
-                     align="center", spacing=14, stroke_width=5, stroke_fill="black")
+    d.multiline_text((360, 900), "\n".join(lines), font=font, fill=(255, 225, 60), anchor="mm",
+                     align="center", spacing=14, stroke_width=6, stroke_fill="black")
     img.save(path)
 
 def run(*cmd):
@@ -72,29 +108,41 @@ def run(*cmd):
 
 def main():
     topic = random.choice(TOPICS)
-    draft = ask(f"Write a YouTube Short: What if {topic}? Start with a hook question. {FORMAT}")
+    draft = ask(f"Write a YouTube Short: What if {topic}? {FORMAT}")
     final = ask("Fact check this script. Fix exaggerated or wrong science, soften uncertain claims, "
-                "keep it lively.\n" + json.dumps(draft, ensure_ascii=False) + "\n" + FORMAT)
+                "keep it dramatic.\n" + json.dumps(draft, ensure_ascii=False) + "\n" + FORMAT)
     print(json.dumps(final, ensure_ascii=False, indent=2))
+    scenes = final["scenes"]
+    speak(" <short pause> ".join(s["voice"] for s in scenes), "voice.wav")
+    total = float(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                                           "-of", "csv=p=0", "voice.wav"], text=True))
+    letters = sum(len(s["voice"]) for s in scenes)
     names = []
-    for i, scene in enumerate(final["scenes"]):
-        run("edge-tts", "--voice", "hi-IN-MadhurNeural", "--rate=+8%",
-            "--text", scene["voice"], "--write-media", f"{i}.mp3")
-        clip(scene["search"], f"{i}.src.mp4")
-        caption(scene["caption"], f"{i}.png")
-        length = subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration",
-                                          "-of", "csv=p=0", f"{i}.mp3"], text=True).strip()
-        run("ffmpeg", "-y", "-loglevel", "error", "-stream_loop", "-1", "-i", f"{i}.src.mp4",
-            "-i", f"{i}.png", "-i", f"{i}.mp3", "-filter_complex",
-            "[0:v]scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,setsar=1,fps=30[b];"
-            "[b][1:v]overlay[v]", "-map", "[v]", "-map", "2:a", "-t", length,
-            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "44100", f"{i}.mp4")
+    for i, scene in enumerate(scenes):
+        frames = max(30, round(total * len(scene["voice"]) / letters * 30))
+        length = frames / 30
+        picture(scene["image"], f"{i}.jpg")
+        words = scene["caption"].split()
+        chunks = [" ".join(words[n:n + 4]) for n in range(0, len(words), 4)]
+        inputs = ["-i", f"{i}.jpg"]
+        zoom = f"1+0.15*on/{frames}" if i % 2 == 0 else f"1.15-0.15*on/{frames}"
+        graph = (f"[0:v]scale=2560:2560,crop=1440:2560,zoompan=z='{zoom}':d={frames}:"
+                 "x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=720x1280:fps=30,setsar=1[v0]")
+        for n, chunk in enumerate(chunks):
+            caption(chunk, f"{i}_{n}.png")
+            inputs += ["-i", f"{i}_{n}.png"]
+            start, end = length * n / len(chunks), length * (n + 1) / len(chunks)
+            graph += f";[v{n}][{n + 1}:v]overlay=enable='between(t,{start:.2f},{end:.2f})'[v{n + 1}]"
+        run("ffmpeg", "-y", "-loglevel", "error", *inputs, "-filter_complex", graph,
+            "-map", f"[v{len(chunks)}]", "-frames:v", str(frames),
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", f"{i}.mp4")
         names.append(f"file '{i}.mp4'")
     with open("list.txt", "w") as f:
         f.write("\n".join(names))
     run("ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", "list.txt",
-        "-c", "copy", "short.mp4")
+        "-i", "voice.wav", "-c:v", "copy", "-c:a", "aac", "-ar", "44100", "-shortest", "short.mp4")
     print("Done: short.mp4")
 
 if __name__ == "__main__":
     main()
+
