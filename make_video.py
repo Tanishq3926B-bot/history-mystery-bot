@@ -13,7 +13,11 @@ TOPICS = ["the Moon disappeared", "the Earth stopped spinning", "there were no t
 FORMAT = """Return only JSON: {"title": "...", "scenes": [{"voice": "...", "caption": "...", "images": ["...", "..."]}]}
 5 scenes, 70 to 80 spoken words in total. Scene 1 is a short shocking hook.
 voice: casual Hinglish for a Hindi text-to-speech voice, ALL in Devanagari (English words too).
-caption: the same sentence in Roman Hinglish.
+caption: the same sentence in Roman Hinglish, with numbers written as digits (42).
+Language rule for voice and caption: talk like a young Indian YouTuber. Hindi grammar, but use
+English for science words and common nouns (climate, atmosphere, oxygen, temperature, planet).
+Never use formal Hindi words like vayumandal, tapmaan, prithvi or vaigyanik.
+Say numbers in English: in voice write them as फ़ोर्टी टू, never बयालीस.
 images: two different English picture descriptions that show exactly what this sentence says,
 each with one clear subject in the centre. If something has disappeared, never mention or show it.
 No text, letters, signatures or watermarks."""
